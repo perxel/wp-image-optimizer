@@ -402,8 +402,10 @@ try {
     wp('P\\Runner::cancel(); echo 1;');
     const files = made.length ? wpJson(`$o = array();  foreach ( json_decode( "${JSON.stringify(made)}" ) as $id ) { foreach ( P\\Converter::attachment_files( $id ) as $i ) { $o[] = $i["path"]; $o[] = $i["path"] . ".webp"; } $m = wp_get_attachment_metadata( $id ); $f = get_attached_file( $id ); if ( $f ) { $o[] = $f; } if ( ! empty( $m["original_image"] ) ) { $o[] = path_join( dirname( $f ), $m["original_image"] ); $o[] = path_join( dirname( $f ), $m["original_image"] ) . ".webp"; } } echo wp_json_encode( array_values( array_unique( $o ) ) );`) : [];
     if (made.length) sh(`wp --path=${ROOT} post delete ${made.join(' ')} --force 2>&1`);
-    let left;
-    try { left = files.length ? wpJson(`echo wp_json_encode( array_values( array_filter( (array) json_decode( base64_decode( "${b64(JSON.stringify(files))}" ), true ), static function ( $p ) { return is_string( $p ) && "" !== $p && file_exists( $p ); } ) ) );`) : []; } catch (e) { left = [`could not list: ${e.message.slice(0, 200)}`]; }
+    // Checked on the host side of the mount (the container's public/ is SITE/public).
+    const left = files.filter((f) => typeof f === 'string' && f.startsWith(`${ROOT}/`) && fs.existsSync(`${SITE}/public/${f.slice(ROOT.length + 1)}`));
+    const outside = files.filter((f) => typeof f === 'string' && f !== '' && !f.startsWith(`${ROOT}/`));
+    if (outside.length) left.push(...outside.map((f) => `outside public/: ${f}`));
     ok(`T11 the ${made.length} test attachments deleted, their files and .webp siblings gone`, left.length === 0 && wp(`echo count( get_posts( array( "post_type" => "attachment", "post__in" => json_decode( "${JSON.stringify(made.length ? made : [0])}" ), "post_status" => "any" ) ) );`) === '0', left);
     // .webp files made for other images (newer than the marker, uploads only).
     const stray = sh(`sh -c 'find ${ROOT}/wp-content/uploads -type f -name "*.webp" -newer ${ROOT}/${markerIn} 2>/dev/null || true'`).split('\n').filter(Boolean);
