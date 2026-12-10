@@ -116,7 +116,7 @@ class Wp_Mcp {
 				),
 				'callback'     => array( __CLASS__, 'optimize_media' ),
 				'cap'          => 'upload_files',
-				'permission'   => array( __CLASS__, 'can_edit_all' ),
+				'permission'   => array( __CLASS__, 'can_convert_all' ),
 				'group'        => self::GROUP,
 				'default'      => true,
 				'idempotent'   => true,
@@ -222,7 +222,7 @@ class Wp_Mcp {
 				),
 				'callback'     => array( __CLASS__, 'resize_media' ),
 				'cap'          => 'manage_options',
-				'permission'   => array( __CLASS__, 'can_edit_all' ),
+				'permission'   => array( __CLASS__, 'can_resize_all' ),
 				'group'        => self::GROUP,
 				'default'      => false,
 				'destructive'  => true,
@@ -424,6 +424,7 @@ class Wp_Mcp {
 				'kept'        => self::count_kept( $result['sizes'] ),
 				'failed'      => (int) ( $result['failed_count'] ?? 0 ),
 				'too_large'   => (int) ( $result['too_large_count'] ?? 0 ),
+				'no_gain'     => self::count_no_gain( $result['sizes'] ),
 				'saved_bytes' => $saved,
 				'error'       => (string) $result['error'],
 				'note'        => self::convert_note( $result ),
@@ -694,13 +695,39 @@ class Wp_Mcp {
 	/* ----- Permissions ----- */
 
 	/**
-	 * `edit_post` on every attachment, all checked before any work.
+	 * The optimize_media object check: at most 10 IDs, `edit_post` on every one.
 	 *
 	 * @param array $input Tool input.
+	 * @return true|\WP_Error
+	 */
+	public static function can_convert_all( $input ) {
+		return self::can_edit_all( $input, self::MAX_CONVERT );
+	}
+
+	/**
+	 * The resize_media object check: at most 20 IDs, `edit_post` on every one.
+	 *
+	 * @param array $input Tool input.
+	 * @return true|\WP_Error
+	 */
+	public static function can_resize_all( $input ) {
+		return self::can_edit_all( $input, self::MAX_RESIZE );
+	}
+
+	/**
+	 * `edit_post` on every attachment, all checked before any work (the count
+	 * first: not every caller checks the input schema before the permission).
+	 *
+	 * @param array $input Tool input.
+	 * @param int   $max   IDs allowed per call.
 	 * @return true|\WP_Error The first refusal.
 	 */
-	public static function can_edit_all( $input ) {
-		foreach ( (array) ( $input['ids'] ?? array() ) as $id ) {
+	private static function can_edit_all( $input, $max ) {
+		$ids = array_values( (array) ( $input['ids'] ?? array() ) );
+		if ( count( $ids ) > $max ) {
+			return self::error( 'pxio_invalid', sprintf( 'At most %1$d images per call (%2$d given): split them into several calls. Nothing was done.', $max, count( $ids ) ) );
+		}
+		foreach ( $ids as $id ) {
 			$ok = \Perxel_Wp_Mcp\Api::can_edit( (int) $id );
 			if ( true !== $ok ) {
 				return $ok;
@@ -777,7 +804,7 @@ class Wp_Mcp {
 			return self::error( 'pxio_invalid', 'Give at least one attachment ID in `ids` (find_media lists them).' );
 		}
 		if ( count( $ids ) > $max ) {
-			return self::error( 'pxio_invalid', sprintf( 'At most %1$d images per call (%2$d given): split them into several calls.', $max, count( $ids ) ) );
+			return self::error( 'pxio_invalid', sprintf( 'At most %1$d images per call (%2$d given): split them into several calls. Nothing was done.', $max, count( $ids ) ) );
 		}
 		foreach ( $ids as $id ) {
 			if ( 'attachment' !== get_post_type( $id ) ) {
@@ -853,6 +880,20 @@ class Wp_Mcp {
 	}
 
 	/**
+	 * @param array $sizes Converter's per-size rows.
+	 * @return int Sizes left without WebP because it would be larger.
+	 */
+	private static function count_no_gain( $sizes ) {
+		$n = 0;
+		foreach ( (array) $sizes as $row ) {
+			if ( empty( $row['ok'] ) && 'no_gain' === ( $row['reason'] ?? '' ) ) {
+				++$n;
+			}
+		}
+		return $n;
+	}
+
+	/**
 	 * One plain sentence for a conversion result.
 	 *
 	 * @param array $result Converter::convert_attachment().
@@ -862,8 +903,12 @@ class Wp_Mcp {
 		$error = (string) ( $result['error'] ?? '' );
 		switch ( $result['status'] ) {
 			case 'done':
+				$no_gain = self::count_no_gain( $result['sizes'] );
 				if ( (int) $result['converted'] > 0 ) {
-					return 'Converted.';
+					return $no_gain > 0 ? sprintf( 'Converted; %d size(s) left without WebP because the WebP would be larger.', $no_gain ) : 'Converted.';
+				}
+				if ( $no_gain > 0 && 0 === self::count_kept( $result['sizes'] ) ) {
+					return 'No WebP kept: for this image the WebP would be larger than the original, so the original is served. Nothing to do.';
 				}
 				return 'Already converted: nothing new to do (force: true reconverts).';
 			case 'partial':

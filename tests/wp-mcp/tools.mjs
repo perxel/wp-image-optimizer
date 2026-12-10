@@ -127,26 +127,36 @@ try {
   fs.mkdirSync(IMG, { recursive: true });
   wp(`
     $dir = ABSPATH . "pxwm-011-img-${PID}/";
+    // Photo-like: a gradient, soft shapes, light grain (pure noise would make WebP larger than JPEG: "no gain").
     $noisy = static function ( $w, $h, $path, $type, $q ) {
       $im = imagecreatetruecolor( $w, $h );
-      for ( $i = 0; $i < 400; $i++ ) {
-        imagefilledrectangle( $im, wp_rand( 0, $w ), wp_rand( 0, $h ), wp_rand( 0, $w ), wp_rand( 0, $h ), imagecolorallocate( $im, wp_rand( 0, 255 ), wp_rand( 0, 255 ), wp_rand( 0, 255 ) ) );
+      $c1 = array( wp_rand( 0, 255 ), wp_rand( 0, 255 ), wp_rand( 0, 255 ) );
+      $c2 = array( wp_rand( 0, 255 ), wp_rand( 0, 255 ), wp_rand( 0, 255 ) );
+      for ( $y = 0; $y < $h; $y++ ) {
+        $t = $y / $h;
+        imageline( $im, 0, $y, $w, $y, imagecolorallocate( $im, (int) ( $c1[0] + ( $c2[0] - $c1[0] ) * $t ), (int) ( $c1[1] + ( $c2[1] - $c1[1] ) * $t ), (int) ( $c1[2] + ( $c2[2] - $c1[2] ) * $t ) ) );
       }
-      for ( $y = 0; $y < $h; $y += 2 ) {
-        for ( $x = 0; $x < $w; $x += 2 ) {
-          $c = imagecolorallocate( $im, mt_rand( 0, 255 ), mt_rand( 0, 255 ), mt_rand( 0, 255 ) );
-          imagesetpixel( $im, $x, $y, $c );
+      for ( $i = 0; $i < 60; $i++ ) {
+        imagefilledellipse( $im, wp_rand( 0, $w ), wp_rand( 0, $h ), wp_rand( 40, (int) ( $w / 3 ) ), wp_rand( 40, (int) ( $h / 3 ) ), imagecolorallocatealpha( $im, wp_rand( 0, 255 ), wp_rand( 0, 255 ), wp_rand( 0, 255 ), 80 ) );
+      }
+      if ( "png" !== $type ) {
+        for ( $y = 0; $y < $h; $y += 3 ) {
+          for ( $x = ( $y % 2 ); $x < $w; $x += 5 ) {
+            $rgb = imagecolorat( $im, $x, $y );
+            $d   = mt_rand( -14, 14 );
+            imagesetpixel( $im, $x, $y, imagecolorallocate( $im, max( 0, min( 255, ( ( $rgb >> 16 ) & 255 ) + $d ) ), max( 0, min( 255, ( ( $rgb >> 8 ) & 255 ) + $d ) ), max( 0, min( 255, ( $rgb & 255 ) + $d ) ) ) );
+          }
         }
       }
       "png" === $type ? imagepng( $im, $path, 6 ) : imagejpeg( $im, $path, $q );
       imagedestroy( $im );
     };
-    $noisy( 1600, 1000, $dir . "pxwm-test-a.jpg", "jpg", 80 );
-    $noisy( 3000, 2000, $dir . "pxwm-test-big.jpg", "jpg", 85 );
+    $noisy( 1600, 1000, $dir . "pxwm-test-a.jpg", "jpg", 92 );
+    $noisy( 3000, 2000, $dir . "pxwm-test-big.jpg", "jpg", 97 );
     $noisy( 800, 500, $dir . "pxwm-test.png", "png", 0 );
     $noisy( 800, 500, $dir . "pxwm-test-b.png", "png", 0 );
-    for ( $i = 1; $i <= 3; $i++ ) { $noisy( 900, 600, $dir . "pxwm-test-s$i.jpg", "jpg", 80 ); }
-    for ( $i = 1; $i <= 10; $i++ ) { $noisy( 1600, 1000, $dir . "pxwm-test-bulk$i.jpg", "jpg", 80 ); }
+    for ( $i = 1; $i <= 3; $i++ ) { $noisy( 900, 600, $dir . "pxwm-test-s$i.jpg", "jpg", 92 ); }
+    for ( $i = 1; $i <= 10; $i++ ) { $noisy( 1600, 1000, $dir . "pxwm-test-bulk$i.jpg", "jpg", 92 ); }
     file_put_contents( $dir . "pxwm-test.txt", "pxwm test" );
     echo 1;
   `, 300000);
@@ -278,7 +288,7 @@ try {
   const o5 = await call(ce, 'optimize_media', { ids: [idPb, 999999999] });
   ok('T6 a missing id: refused in words, nothing converted', !o5.ok && /999999999/.test(o5.text) && meta(idPb) === null, o5);
   const o6 = await call(ce, 'optimize_media', { ids: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] });
-  ok('T6 11 ids: refused', !o6.ok && /10/.test(o6.text), o6);
+  ok('T6 11 ids: refused in words', !o6.ok && /At most 10 images per call|at most 10 items/i.test(o6.text), o6);
   const t6 = Date.now();
   const o7 = await call(ce, 'optimize_media', { ids: small });
   ok(`T6 3 unconverted images: all done within the budget (${Math.round((Date.now() - t6) / 1000)} s), not_done empty, 3 changes lines`, o7.ok && o7.data.images.every((x) => x.status === 'done') && o7.data.not_done.length === 0 && o7.data.changes.length === 3 && !('post_id' in o7.data), o7.data || o7.text);
@@ -352,7 +362,7 @@ try {
   const d5 = await call(cc, 'resize_media', { ids: [idBig] });
   ok('T8 the Editor and a Contributor: refused (manage_options)', /"manage_options"/.test(d4) && /Your role is Editor/.test(d4) && !d5.ok, { d4, d5 });
   const d6 = await call(ca, 'resize_media', { ids: Array.from({ length: 21 }, (_, i) => i + 1) });
-  ok('T8 21 ids: refused', !d6.ok && /20/.test(d6.text), d6);
+  ok('T8 21 ids: refused in words', !d6.ok && /At most 20 images per call|at most 20 items/i.test(d6.text), d6);
   setting('delete_originals', true);
 
   // ---- T9 kill switch ----
@@ -390,9 +400,10 @@ try {
   // ---- T11 cleanup ----
   try {
     wp('P\\Runner::cancel(); echo 1;');
-    const files = made.length ? wpJson(`$o = array(); foreach ( json_decode( "${JSON.stringify(made)}" ) as $id ) { foreach ( P\\Converter::attachment_files( $id ) as $i ) { $o[] = $i["path"]; $o[] = $i["path"] . ".webp"; } $m = wp_get_attachment_metadata( $id ); $f = get_attached_file( $id ); if ( $f ) { $o[] = $f; } if ( ! empty( $m["original_image"] ) ) { $o[] = path_join( dirname( $f ), $m["original_image"] ); $o[] = path_join( dirname( $f ), $m["original_image"] ) . ".webp"; } } echo wp_json_encode( array_values( array_unique( $o ) ) );`) : [];
+    const files = made.length ? wpJson(`$o = array();  foreach ( json_decode( "${JSON.stringify(made)}" ) as $id ) { foreach ( P\\Converter::attachment_files( $id ) as $i ) { $o[] = $i["path"]; $o[] = $i["path"] . ".webp"; } $m = wp_get_attachment_metadata( $id ); $f = get_attached_file( $id ); if ( $f ) { $o[] = $f; } if ( ! empty( $m["original_image"] ) ) { $o[] = path_join( dirname( $f ), $m["original_image"] ); $o[] = path_join( dirname( $f ), $m["original_image"] ) . ".webp"; } } echo wp_json_encode( array_values( array_unique( $o ) ) );`) : [];
     if (made.length) sh(`wp --path=${ROOT} post delete ${made.join(' ')} --force 2>&1`);
-    const left = files.length ? wpJson(`echo wp_json_encode( array_values( array_filter( json_decode( base64_decode( "${b64(JSON.stringify(files))}" ), true ), "file_exists" ) ) );`) : [];
+    let left;
+    try { left = files.length ? wpJson(`echo wp_json_encode( array_values( array_filter( (array) json_decode( base64_decode( "${b64(JSON.stringify(files))}" ), true ), static function ( $p ) { return is_string( $p ) && "" !== $p && file_exists( $p ); } ) ) );`) : []; } catch (e) { left = [`could not list: ${e.message.slice(0, 200)}`]; }
     ok(`T11 the ${made.length} test attachments deleted, their files and .webp siblings gone`, left.length === 0 && wp(`echo count( get_posts( array( "post_type" => "attachment", "post__in" => json_decode( "${JSON.stringify(made.length ? made : [0])}" ), "post_status" => "any" ) ) );`) === '0', left);
     // .webp files made for other images (newer than the marker, uploads only).
     const stray = sh(`sh -c 'find ${ROOT}/wp-content/uploads -type f -name "*.webp" -newer ${ROOT}/${markerIn} 2>/dev/null || true'`).split('\n').filter(Boolean);
