@@ -37,6 +37,9 @@ class Wp_Mcp {
 	/** Seconds optimize_media works before it answers with the rest in `not_done`. */
 	const BUDGET = 25.0;
 
+	/** Images resize_media handles per call at most. */
+	const MAX_RESIZE = 20;
+
 	/**
 	 * Hook into Perxel WP MCP.
 	 */
@@ -136,6 +139,93 @@ class Wp_Mcp {
 				'group'        => self::GROUP,
 				'default'      => true,
 				'readonly'     => true,
+				'idempotent'   => true,
+				'module'       => self::MODULE,
+			)
+		);
+
+		$registry->add(
+			'start_bulk_optimize',
+			array(
+				'label'        => 'Start a bulk WebP conversion',
+				'description'  => 'Perxel Image Optimizer: start the background bulk WebP conversion of the media library (the "Start conversion" button of Media > Optimization), run by the site\'s scheduler, so it goes on after this call. `scope` "all" (default) or "months" with `months` (YYYY-MM keys of upload months; a refusal lists them). Images already converted are skipped. Answers how many images it will walk and the plugin\'s estimate; follow it with get_bulk_progress, stop it with control_bulk_optimize. Refused while a run is active or a shrink pass is running. Adds .webp files beside the images; changes no image.',
+				'input_schema' => array(
+					'type'                 => 'object',
+					'properties'           => array(
+						'scope'  => array(
+							'type'        => 'string',
+							'enum'        => array( 'all', 'months' ),
+							'description' => 'all (default): the whole library; months: only the upload months in `months`.',
+						),
+						'months' => array(
+							'type'        => 'array',
+							'items'       => array(
+								'type'    => 'string',
+								'pattern' => '^[0-9]{4}-[0-9]{2}$',
+							),
+							'minItems'    => 1,
+							'maxItems'    => 600,
+							'uniqueItems' => true,
+							'description' => 'Upload months, "YYYY-MM" (with scope "months").',
+						),
+					),
+					'additionalProperties' => false,
+				),
+				'callback'     => array( __CLASS__, 'start_bulk_optimize' ),
+				'cap'          => 'manage_options',
+				'group'        => self::GROUP,
+				'default'      => false,
+				'module'       => self::MODULE,
+			)
+		);
+
+		$registry->add(
+			'control_bulk_optimize',
+			array(
+				'label'        => 'Pause, resume or cancel the bulk WebP conversion',
+				'description'  => 'Perxel Image Optimizer: `action` "pause" (stop after the current batch, keep the place), "resume" (go on from there in the background) or "cancel" (stop for good; images already converted keep their WebP copies, and the report email goes out if the plugin\'s settings ask for one). The same as the Pause / Resume / Cancel buttons of Media > Optimization. Refused when no run is active.',
+				'input_schema' => array(
+					'type'                 => 'object',
+					'properties'           => array(
+						'action' => array(
+							'type' => 'string',
+							'enum' => array( 'pause', 'resume', 'cancel' ),
+						),
+					),
+					'required'             => array( 'action' ),
+					'additionalProperties' => false,
+				),
+				'callback'     => array( __CLASS__, 'control_bulk_optimize' ),
+				'cap'          => 'manage_options',
+				'group'        => self::GROUP,
+				'default'      => false,
+				'module'       => self::MODULE,
+			)
+		);
+
+		$registry->add(
+			'resize_media',
+			array(
+				'label'        => 'Shrink oversized images',
+				'description'  => 'Perxel Image Optimizer: for 1 to 20 images, delete the original WordPress keeps beside a "-scaled" copy and resize a full-size file still larger than the plugin\'s size limit, in place (same file name, so links keep working; the WebP copy is made again shortly after). DELETES FILES. `dry_run` is true by default: nothing changes and the answer says per image what would be freed; give `dry_run: false` to really do it. Refused while a bulk conversion or a shrink pass is running. The whole-library pass stays a button in Media > Optimization > Settings.',
+				'input_schema' => array(
+					'type'                 => 'object',
+					'properties'           => array(
+						'ids'     => $ids( self::MAX_RESIZE ),
+						'dry_run' => array(
+							'type'        => 'boolean',
+							'description' => 'Default true: only report. false: delete and resize.',
+						),
+					),
+					'required'             => array( 'ids' ),
+					'additionalProperties' => false,
+				),
+				'callback'     => array( __CLASS__, 'resize_media' ),
+				'cap'          => 'manage_options',
+				'permission'   => array( __CLASS__, 'can_edit_all' ),
+				'group'        => self::GROUP,
+				'default'      => false,
+				'destructive'  => true,
 				'idempotent'   => true,
 				'module'       => self::MODULE,
 			)
@@ -363,6 +453,244 @@ class Wp_Mcp {
 		return $out;
 	}
 
+	/**
+	 * The start_bulk_optimize tool.
+	 *
+	 * @param array $input `{scope?, months?}`.
+	 * @return array|\WP_Error
+	 */
+	public static function start_bulk_optimize( $input ) {
+		$refused = self::refuse_conversion();
+		if ( ! $refused ) {
+			$refused = self::refuse_busy( 'start a bulk conversion' );
+		}
+		if ( $refused ) {
+			return $refused;
+		}
+
+		$scope  = ( $input['scope'] ?? 'all' ) === 'months' ? 'months' : 'all';
+		$known  = wp_list_pluck( Sections::months(), 'ym' );
+		$months = array_values( array_unique( array_map( 'strval', (array) ( $input['months'] ?? array() ) ) ) );
+		if ( 'months' === $scope ) {
+			if ( ! $months ) {
+				return self::error( 'pxio_invalid', 'scope "months" needs `months`: upload months as "YYYY-MM". ' . self::months_hint( $known ) );
+			}
+			$unknown = array_diff( $months, $known );
+			if ( $unknown ) {
+				return self::error( 'pxio_invalid', sprintf( 'No JPEG or PNG images were uploaded in %s. ', implode( ', ', $unknown ) ) . self::months_hint( $known ) );
+			}
+		} elseif ( $months ) {
+			return self::error( 'pxio_invalid', '`months` goes with scope "months"; scope "all" takes the whole library. Give one or the other.' );
+		}
+		if ( ! $known ) {
+			return array(
+				'started' => false,
+				'note'    => 'The media library has no JPEG or PNG images: nothing to convert.',
+				'changes' => array(),
+			);
+		}
+
+		// The prepare screen recounts a stale library before a run; so does this.
+		if ( Scan::is_stale() ) {
+			Scan::run();
+		}
+
+		$chosen  = 'months' === $scope ? $months : $known;
+		$pending = Sections::pending_count( $chosen, (bool) Settings::get( 'skip_converted' ) );
+		if ( $pending < 1 ) {
+			return array(
+				'started' => false,
+				'note'    => 'No pending images in that scope: every image there is already converted under the current settings.',
+				'changes' => array(),
+			);
+		}
+
+		$state = Runner::start(
+			array(
+				'scope'  => $scope,
+				'months' => $months,
+				'driver' => 'background',
+			)
+		);
+		if ( ! $state ) {
+			return array(
+				'started' => false,
+				'note'    => 'No images in that scope.',
+				'changes' => array(),
+			);
+		}
+
+		$estimate = Estimator::project( 'months' === $scope ? $state['months'] : null );
+		$where    = 'months' === $scope ? 'uploaded in ' . implode( ', ', $state['months'] ) : 'in the whole library';
+
+		return array(
+			'started'          => true,
+			'phase'            => (string) $state['phase'],
+			'driver'           => (string) $state['driver'],
+			'scope'            => $scope,
+			'months'           => array_values( $state['months'] ),
+			'total_candidates' => (int) $state['total_candidates'],
+			'estimate'         => array(
+				'images_in_scope' => (int) $estimate['images'],
+				'eta_seconds'     => (int) $estimate['eta_seconds'],
+				'saved_bytes_max' => (int) $estimate['saved_bytes'],
+				'saved_max'       => size_format( (int) $estimate['saved_bytes'], 1 ),
+			),
+			'note'             => 'Runs in the background (the site\'s scheduler). Follow it with get_bulk_progress.',
+			'changes'          => array(
+				sprintf( 'Started the bulk WebP conversion of %1$d images %2$s (background)', (int) $state['total_candidates'], $where ),
+			),
+		);
+	}
+
+	/**
+	 * The control_bulk_optimize tool.
+	 *
+	 * @param array $input `{action}`.
+	 * @return array|\WP_Error
+	 */
+	public static function control_bulk_optimize( $input ) {
+		$action = (string) ( $input['action'] ?? '' );
+		if ( ! Runner::is_active() ) {
+			return self::error( 'pxio_no_run', 'No bulk conversion is running or paused, so there is nothing to ' . $action . '. start_bulk_optimize starts one.', 409 );
+		}
+
+		$before = Runner::progress();
+		$done   = sprintf( '%d of %d images', $before['processed'], $before['total'] );
+
+		switch ( $action ) {
+			case 'pause':
+				if ( 'paused' === $before['phase'] ) {
+					return self::error( 'pxio_paused', 'The bulk conversion is already paused (' . $done . '). Use "resume" or "cancel".', 409 );
+				}
+				Runner::pause();
+				$line = 'Paused the bulk WebP conversion (' . $done . ' done)';
+				break;
+			case 'resume':
+				if ( 'running' === $before['phase'] && ! $before['stalled'] ) {
+					return self::error( 'pxio_running', 'The bulk conversion is already running (' . $done . '). get_bulk_progress follows it.', 409 );
+				}
+				$refused = self::refuse_conversion();
+				if ( $refused ) {
+					return $refused;
+				}
+				Runner::resume( 'background' );
+				$line = 'Resumed the bulk WebP conversion in the background (' . $done . ' done)';
+				break;
+			case 'cancel':
+				Runner::cancel();
+				$line = 'Cancelled the bulk WebP conversion (' . $done . ' done; converted images keep their WebP copies)';
+				break;
+			default:
+				return self::error( 'pxio_invalid', '`action` is "pause", "resume" or "cancel".' );
+		}
+
+		$out            = self::get_bulk_progress();
+		$out['changes'] = array( $line );
+		return $out;
+	}
+
+	/**
+	 * The resize_media tool.
+	 *
+	 * @param array $input `{ids, dry_run?}`.
+	 * @return array|\WP_Error
+	 */
+	public static function resize_media( $input ) {
+		$ids = self::ids( $input['ids'] ?? array(), self::MAX_RESIZE );
+		if ( is_wp_error( $ids ) ) {
+			return $ids;
+		}
+		if ( Settings::get( 'disabled' ) ) {
+			return self::refuse_conversion();
+		}
+		$refused = self::refuse_busy( 'shrink images' );
+		if ( $refused ) {
+			return $refused;
+		}
+
+		$dry_run = ! array_key_exists( 'dry_run', $input ) || false !== $input['dry_run'];
+		$max     = (int) Settings::get( 'max_size' );
+		$images  = array();
+		$changes = array();
+		$freed   = 0;
+		$resized = false;
+
+		self::raise_limits();
+		foreach ( $ids as $id ) {
+			$row = array(
+				'id'    => $id,
+				'title' => get_the_title( $id ),
+				'file'  => self::file( $id ),
+			);
+			if ( ! in_array( get_post_mime_type( $id ), Resizer::MIMES, true ) ) {
+				$images[] = $row + array(
+					'done' => false,
+					'note' => 'Skipped: only JPEG and PNG images are shrunk.',
+				);
+				continue;
+			}
+			if ( get_transient( 'perxel_image_optimizer_lock_' . $id ) ) {
+				$images[] = $row + array(
+					'done' => false,
+					'note' => 'Skipped: the image is being converted to WebP right now. Try again in a minute.',
+				);
+				continue;
+			}
+
+			$r      = Resizer::shrink( $id, null, $dry_run );
+			$freed += (int) $r['freed'];
+			$what   = array();
+			if ( $r['original'] > 0 ) {
+				$what[] = sprintf( 'original %s %s', size_format( (int) $r['original'], 1 ), $dry_run ? 'would be deleted' : 'deleted' );
+			}
+			if ( $r['resized'] ) {
+				$what[]  = sprintf( '%1$s px %2$s %3$s px', $r['from'], $dry_run ? 'would be resized to' : '->', $r['to'] );
+				$resized = $resized || ! $dry_run;
+			}
+			if ( '' !== $r['error'] ) {
+				$what[] = 'resize failed: ' . $r['error'];
+			}
+
+			$images[] = $row + array(
+				'done'           => ! $dry_run && (bool) $r['changed'],
+				'original_bytes' => (int) $r['original'],
+				'resized'        => (bool) $r['resized'],
+				'from'           => (string) $r['from'],
+				'to'             => (string) $r['to'],
+				'freed_bytes'    => (int) $r['freed'],
+				'error'          => (string) $r['error'],
+				'note'           => $what ? ucfirst( implode( ', ', $what ) ) . '.' : sprintf( 'Nothing to do: no kept original, and within %d px.', $max ),
+			);
+			if ( ! $dry_run && $what && ( $r['changed'] || '' !== $r['error'] ) ) {
+				$changes[] = sprintf( 'Shrank "%1$s" (post %2$d): %3$s', self::name( $id ), $id, implode( ', ', $what ) );
+			}
+		}
+
+		if ( ! $dry_run ) {
+			// As the library pass does (Resizer::step()).
+			Scan::mark_stale();
+			if ( $resized ) {
+				Catchup::schedule();
+			}
+		}
+
+		$out = array(
+			'dry_run'     => $dry_run,
+			'note'        => $dry_run
+				? 'Nothing was changed. This is what would happen: ' . sprintf( '%s would be freed. Call again with dry_run: false to do it.', size_format( $freed, 1 ) )
+				: sprintf( 'Done: %s freed. Resized images get their WebP copy again shortly (in the background).', size_format( $freed, 1 ) ),
+			'freed_bytes' => $freed,
+			'max_size'    => $max,
+			'images'      => $images,
+			'changes'     => $changes,
+		);
+		if ( 1 === count( $ids ) ) {
+			$out['post_id'] = $ids[0];
+		}
+		return $out;
+	}
+
 	/* ----- Permissions ----- */
 
 	/**
@@ -472,6 +800,35 @@ class Wp_Mcp {
 			return self::error( 'pxio_no_webp', 'This server cannot encode WebP: its image library (GD or Imagick) has no WebP support. Ask the hosting provider to enable it; nothing was converted.', 409 );
 		}
 		return null;
+	}
+
+	/**
+	 * Refused while a bulk run or a shrink pass is working on the library.
+	 *
+	 * @param string $what What the caller wanted to do.
+	 * @return \WP_Error|null
+	 */
+	private static function refuse_busy( $what ) {
+		if ( Runner::is_active() ) {
+			$p = Runner::progress();
+			return self::error( 'pxio_busy', sprintf( 'A bulk WebP conversion is %1$s (%2$d of %3$d images), so this can\'t %4$s now: pause or cancel it first (control_bulk_optimize), or wait until it finishes (get_bulk_progress).', 'paused' === $p['phase'] ? 'paused' : 'running', $p['processed'], $p['total'], $what ), 409 );
+		}
+		if ( self::shrink_running() ) {
+			return self::error( 'pxio_busy', sprintf( 'The "Shrink existing images" pass is running, so this can\'t %s now. Let it finish in Media > Optimization > Settings, then try again.', $what ), 409 );
+		}
+		return null;
+	}
+
+	/**
+	 * @param string[] $known Upload months, newest first.
+	 * @return string The months to choose from.
+	 */
+	private static function months_hint( array $known ) {
+		if ( ! $known ) {
+			return 'The media library has no JPEG or PNG images.';
+		}
+		$shown = array_slice( $known, 0, 24 );
+		return 'Months with images, newest first: ' . implode( ', ', $shown ) . ( count( $known ) > 24 ? sprintf( ' (and %d older)', count( $known ) - 24 ) : '' ) . '.';
 	}
 
 	/**
