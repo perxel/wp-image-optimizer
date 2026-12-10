@@ -44,6 +44,13 @@ class Plugin {
 		// Deleting an image deletes its WebP copies, even while soft-disabled.
 		add_action( 'delete_attachment', array( Converter::class, 'on_delete' ) );
 
+		// Tools for Perxel WP MCP (an AI assistant), only when it is active.
+		// Before the soft-disable return: the read tools still answer then,
+		// the others refuse in words.
+		if ( defined( 'PXWM_API_VERSION' ) && PXWM_API_VERSION >= 1 ) {
+			Wp_Mcp::boot();
+		}
+
 		if ( Settings::get( 'disabled' ) ) {
 			return;
 		}
