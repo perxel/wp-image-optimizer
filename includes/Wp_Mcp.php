@@ -256,7 +256,7 @@ class Wp_Mcp {
 		$can      = Environment::can_convert();
 		$why_not  = '';
 		if ( $disabled ) {
-			$why_not = 'Perxel Image Optimizer is switched off on this site (Media > Optimization > Settings).';
+			$why_not = 'Perxel Image Optimizer is switched off on this site (its `disabled` setting): it converts and resizes nothing, and its admin screens are hidden.';
 		} elseif ( ! $can ) {
 			$why_not = 'This server cannot encode WebP: its image library (GD or Imagick) has no WebP support. Ask the hosting provider to enable it.';
 		}
@@ -794,7 +794,7 @@ class Wp_Mcp {
 	 */
 	private static function refuse_conversion() {
 		if ( Settings::get( 'disabled' ) ) {
-			return self::error( 'pxio_disabled', 'Perxel Image Optimizer is switched off on this site, so it converts and resizes nothing. An administrator can switch it on in Media > Optimization > Settings.', 409 );
+			return self::error( 'pxio_disabled', 'Perxel Image Optimizer is switched off on this site (its kill switch, the `disabled` value of its settings, which has no screen), so it converts and resizes nothing. A developer has to turn the kill switch off first.', 409 );
 		}
 		if ( ! Environment::can_convert() ) {
 			return self::error( 'pxio_no_webp', 'This server cannot encode WebP: its image library (GD or Imagick) has no WebP support. Ask the hosting provider to enable it; nothing was converted.', 409 );
