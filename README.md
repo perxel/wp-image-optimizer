@@ -28,6 +28,11 @@ account, free. Your images never leave your host.
   does the same once for the existing library, in place, so links keep working.
 - **WP-CLI** — `wp perxel-image status | convert | cleanup | settings` for SSH.
 
+**Works with Perxel WP MCP:** when it is installed, an AI assistant can check the
+WebP status of your media and convert chosen images, with the same permissions
+your WordPress role has. Bulk runs and shrinking are switched off until an
+administrator turns them on.
+
 ## Screenshots
 
 ![Optimization: prepare screen with image count, estimated time and Background / Fast run choice](.wordpress-org/screenshot-1.png)

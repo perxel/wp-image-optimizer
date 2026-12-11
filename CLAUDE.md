@@ -66,6 +66,7 @@ perxel-image-optimizer.php   Main file: constants, autoloader, Action Scheduler 
 uninstall.php                Removes options + post meta + .htaccess block on delete
 includes/*.php               One PSR-4-ish class per concern (Ucfirst.php, namespaced)
 includes/views/*.php         Admin screen templates - dumb, fed vars by Admin.php
+includes/Wp_Mcp.php          Perxel WP MCP tools (a module), loaded only with PXWM_API_VERSION - see below
 assets/css, assets/js        admin.css, admin.js (admin pages), media.js (Media library)
 vendor/perxel-ui/            Shared Perxel admin-UI kit - vendored, see below
 vendor/action-scheduler/     Bundled background job runner - see below
@@ -142,6 +143,50 @@ glance" tiles and the prepare screen show comes from the one cached
 cleanup [--dry-run] [--yes] | settings get [<key>] | settings set <key> <value>`.
 Registered in `Plugin::boot()` only when `WP_CLI` is defined (and the plugin
 is not soft-disabled). Same classes as the admin, no time limit.
+
+## Perxel WP MCP tools (module)
+
+`includes/Wp_Mcp.php` (`Perxel_Image_Optimizer\Wp_Mcp`) adds six tools to
+[Perxel WP MCP](https://github.com/perxel/wp-ai-builder) (its plan 011) through
+its module API: the `pxwm_register_tools` action, the registry it passes, and
+`\Perxel_Wp_Mcp\Api` (nothing else of that plugin). `Plugin::boot()` calls
+`Wp_Mcp::boot()` only when `PXWM_API_VERSION` (>= 1) is defined, and **before**
+the soft-disable return, so the read tool still answers when the plugin is
+switched off. Without Perxel WP MCP the class is never loaded.
+
+All in Perxel WP MCP's `media` group, module `perxel-image-optimizer`. `cap`
+is checked by Perxel WP MCP first, then `permission`:
+
+| Tool | `cap` | `permission` | Default | What |
+|---|---|---|---|---|
+| `optimization_status` | `upload_files` | - | on, readonly | Plugin on? can convert? `Scan::stats()` figures; for `manage_options` also settings, bulk phase, shrink pass, `Failures::counts()`; `ids` (<= 50): per-image `Converter::get_meta()` / `needs_work()`; `refresh` (admins) runs `Scan::run()` |
+| `optimize_media` | `upload_files` | `edit_post` on every id | on | 1-10 ids, `Converter::convert_attachment( $id, $force )` with `Ajax::convert_one()`'s bookkeeping (`Failures`, `Scan::mark_stale()`); 25 s budget, the rest in `not_done` |
+| `get_bulk_progress` | `manage_options` | - | on, readonly | `Runner::progress()` in plain fields |
+| `start_bulk_optimize` | `manage_options` | - | **off** | `Runner::start()`, driver forced `background`; scope `all` / `months` (checked against `Sections::months()`); a stale scan is recounted first; no pending images = an answer, not an error |
+| `control_bulk_optimize` | `manage_options` | - | **off** | `pause` / `resume( 'background' )` / `cancel` (`Runner`), refused with no active run |
+| `resize_media` | `manage_options` | `edit_post` on every id | **off**, destructive | 1-20 ids, `Resizer::shrink( $id, null, $dry_run )`, `dry_run` default true; then `Scan::mark_stale()` and `Catchup::schedule()` as `Resizer::step()` does |
+
+Every converting / resizing tool refuses when the kill switch (`disabled`) is
+on or the server can't encode WebP; the bulk and resize tools refuse while a
+bulk run is active or a shrink pass is running. Answers carry attachment IDs,
+titles and file names relative to `uploads/`, never server paths. Writes return
+`changes` lines (and `post_id` for one image); Perxel WP MCP writes the audit
+row from them. **Not exposed** (wp-admin only): settings, serving and the
+`.htaccess` block, "Remove all WebP", the whole-library shrink pass, the fast
+driver (pumped by a browser tab), the report email.
+
+Uploads made through Perxel WP MCP (`upload_media`, `upload_image`) need
+nothing: `Catchup` converts them like any upload.
+
+**Tests:** `tests/wp-mcp/tools.mjs` (dev only, not in the zip), over MCP on the
+local perxel-theme DDEV site with Perxel WP MCP's `tests/headless/mcp-client.mjs`:
+switches and roles, refusals, status vs `Scan` / `Settings`, an MCP upload
+converted by the catch-up, served as `image/webp` (Apache), `optimize_media`,
+bulk start / pause / resume / cancel (Action Scheduler held by a temporary
+mu-plugin for that part), `resize_media`, the kill switch, Perxel WP MCP
+deactivated, and cleanup (test media, options byte for byte, temporary users).
+Run it inside Perxel WP MCP's site lock with this branch's zip on the site:
+`/Users/bmp/PHUC-LOCAL/perxel/wp-ai-builder/tests/headless/locked.sh node tests/wp-mcp/tools.mjs`.
 
 ## `vendor/action-scheduler/` - bundled, committed, not Composer-managed
 
