@@ -2,9 +2,9 @@
 Contributors: phucbm
 Tags: webp, convert to webp, image optimization, media library, webp images
 Requires at least: 6.5
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.2.1
+Stable tag: 1.3.0
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -78,6 +78,10 @@ The `.htaccess` swap is Apache-only. On nginx the plugin rewrites `<img>` tags t
 `<picture>` with a WebP source instead.
 
 == Changelog ==
+
+= 1.3.0 =
+* New: works with Perxel WP MCP. When it is installed, an AI assistant can check the WebP status of your media and convert chosen images, with the same permissions your WordPress role has. Starting or controlling a bulk run and shrinking images are switched off until an administrator turns them on.
+* Tested up to WordPress 7.2.
 
 = 1.2.1 =
 * Fix: "Shrink existing images" (and `wp perxel-image cleanup`) saves the resized JPEG at quality 82, WordPress's default, even when the theme sets a higher JPEG quality (some force 100, which made the shrunk files several times bigger).
